@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>REZA MIX AI</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0a0a10">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="REZA MIX AI">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" href="icons/favicon.ico">
+<style>
+:root{--bg:#0a0a10;--s:#16161f;--s2:#1f1f2b;--t:#f2f2f8;--m:#8b8ba0;--a:#7c3aed;--b:#2563eb;--g:linear-gradient(135deg,#7c3aed,#2563eb)}
+:root[data-theme=light]{--bg:#f4f4f9;--s:#fff;--s2:#e9e9f2;--t:#14141c;--m:#666}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--t);font:16px -apple-system,system-ui,sans-serif}
+body{padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);display:flex;flex-direction:column}
+main{flex:1;overflow-y:auto;padding:16px;-webkit-overflow-scrolling:touch}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:18px 0 8px;color:var(--m);text-transform:uppercase;letter-spacing:.06em}
+nav{display:flex;background:var(--s);padding-bottom:env(safe-area-inset-bottom);border-top:1px solid var(--s2)}
+nav button{flex:1;background:none;border:0;color:var(--m);padding:12px 2px 10px;font-size:11px;min-height:48px}
+nav button.on{color:var(--t);font-weight:600}nav button.on::before{content:"";display:block;height:3px;background:var(--g);border-radius:2px;margin:-12px 12px 9px}
+.card{background:var(--s);border-radius:14px;padding:14px;margin:10px 0}
+.btn{background:var(--g);color:#fff;border:0;border-radius:12px;padding:14px 18px;font-size:16px;font-weight:600;width:100%;min-height:48px}
+.btn.sec{background:var(--s2);color:var(--t)}.btn:disabled{opacity:.4}
+.row{display:flex;gap:10px;align-items:center}.row>*{min-width:0}
+.tr{display:flex;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--s2)}
+.tr .i{flex:1;min-width:0}.tr .n{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.tr small{color:var(--m)}
+.tr button{background:var(--s2);color:var(--t);border:0;border-radius:8px;min-width:44px;min-height:44px}
+input[type=checkbox]{width:24px;height:24px;accent-color:var(--a)}
+input[type=search],select,input[type=text]{width:100%;background:var(--s2);color:var(--t);border:0;border-radius:10px;padding:12px;font-size:16px}
+input[type=range]{width:100%;accent-color:var(--a)}
+progress{width:100%;height:8px}.m{color:var(--m);font-size:13px;line-height:1.4}
+.logo{width:72px;height:72px;border-radius:16px}
+.err{color:#f87171}.ok{color:#4ade80}
+</style></head><body>
+<main id="v"></main>
+<nav id="nav"></nav>
+<input type="file" id="fp" accept="audio/*,.mp3,.wav,.m4a,.aac,.flac" multiple hidden>
+<script>
+'use strict';
+/* ---------- storage (IndexedDB) ---------- */
+const DB=new Promise((res,rej)=>{const r=indexedDB.open('rezamix',1);r.onupgradeneeded=()=>{r.result.createObjectStore('tracks',{keyPath:'id'});r.result.createObjectStore('blobs')};r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
+const tx=(s,m,f)=>DB.then(d=>new Promise((res,rej)=>{const t=d.transaction(s,m),q=f(t);t.oncomplete=()=>res(q&&q.result);t.onerror=()=>rej(t.error)}));
+const putTrack=(m,f)=>tx(['tracks','blobs'],'readwrite',t=>{t.objectStore('tracks').put(m);t.objectStore('blobs').put(f,m.id)});
+const allTracks=()=>tx('tracks','readonly',t=>t.objectStore('tracks').getAll());
+const getBlob=id=>tx('blobs','readonly',t=>t.objectStore('blobs').get(id));
+const updTrack=m=>tx('tracks','readwrite',t=>t.objectStore('tracks').put(m));
+const delTrack=id=>tx(['tracks','blobs'],'readwrite',t=>{t.objectStore('tracks').delete(id);t.objectStore('blobs').delete(id)});
+const S=JSON.parse(localStorage.getItem('rm_set')||'{"theme":"dark","style":"smooth","fmt":"wav"}');
+const saveS=()=>localStorage.setItem('rm_set',JSON.stringify(S));
+document.documentElement.dataset.theme=S.theme;
+
+/* ---------- state ---------- */
+let tracks=[],sel=[],tab='home',q='',busy=null,cancel=false,mixUrl=null,mixInfo='',player=null;
+const $=s=>document.querySelector(s);
+const fmt=s=>isFinite(s)?Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0'):'—';
+const mb=b=>(b/1048576).toFixed(1)+' MB';
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const AC=()=>new (window.AudioContext||window.webkitAudioContext)();
+let ctx;
+const decode=async id=>{ctx=ctx||AC();const b=await getBlob(id);return ctx.decodeAudioData(await b.arrayBuffer())};
+
+/* ---------- import ---------- */
+async function importFiles(files){
+  cancel=false;const have=new Set(tracks.map(t=>t.name+'|'+t.size));let n=0,log=[];
+  for(const f of files){
+    if(cancel){log.push('Cancelled.');break}
+    busy=`Importing ${++n}/${files.length}: ${f.name}`;draw();
+    if(have.has(f.name+'|'+f.size)){log.push('Duplicate skipped: '+f.name);continue}
+    try{
+      const buf=await f.arrayBuffer();ctx=ctx||AC();
+      const a=await ctx.decodeAudioData(buf.slice(0));
+      const id=crypto.randomUUID();
+      const m={id,name:f.name,title:f.name.replace(/\.[^.]+$/,''),size:f.size,fmt:(f.name.split('.').pop()||'').toUpperCase(),dur:a.duration,added:Date.now(),bpm:null,conf:null};
+      await putTrack(m,new Blob([buf],{type:f.type||'audio/mpeg'}));tracks.push(m);log.push('OK: '+f.name);
+    }catch(e){log.push('Failed (unsupported or corrupt on this Safari): '+f.name)}
+  }
+  busy=null;importLog=log;tracks=await allTracks();draw();
+}
+let importLog=[];
+$('#fp').onchange=e=>{const f=[...e.target.files];e.target.value='';if(f.length)importFiles(f)};
+
+/* ---------- BPM analysis (onset autocorrelation) ---------- */
+function estBPM(a){
+  const sr=a.sampleRate,ch=a.getChannelData(0),start=Math.min(Math.floor(sr*20),Math.max(0,ch.length-sr*60)),end=Math.min(ch.length,start+sr*60);
+  const H=512,F=1024,env=[];let prev=0;
+  for(let i=start;i+F<end;i+=H){let e=0;for(let j=0;j<F;j+=2){const v=ch[i+j];e+=v*v}e=Math.sqrt(e/(F/2));env.push(Math.max(0,e-prev));prev=e}
+  const fps=sr/H,lo=Math.floor(fps*60/180),hi=Math.ceil(fps*60/70);let best=0,bl=0,sum=0,cnt=0;
+  const mean=env.reduce((x,y)=>x+y,0)/env.length;const z=env.map(v=>v-mean);
+  for(let l=lo;l<=hi;l++){let s=0;for(let i=0;i+l<z.length;i++)s+=z[i]*z[i+l];sum+=Math.abs(s);cnt++;if(s>best){best=s;bl=l}}
+  if(!bl)return null;
+  let bpm=60*fps/bl;while(bpm<80)bpm*=2;while(bpm>175)bpm/=2;
+  return {bpm:Math.round(bpm*10)/10,conf:Math.min(1,best/(sum/cnt)/6)};
+}
+async function analyze(ids){
+  cancel=false;
+  for(const id of ids){
+    if(cancel)break;const m=tracks.find(t=>t.id===id);if(!m||m.bpm)continue;
+    busy='Analyzing: '+m.title;draw();await new Promise(r=>setTimeout(r,30));
+    try{const a=await decode(id),r=estBPM(a);if(r){m.bpm=r.bpm;m.conf=r.conf;await updTrack(m)}}catch(e){}
+  }
+  busy=null;draw();
+}
+
+/* ---------- Auto Mix ---------- */
+const STYLES={smooth:{x:12,hp:false,name:'Smooth'},club:{x:16,hp:true,name:'Club (bass swap)'},fast:{x:4,hp:false,name:'Fast transitions'},long:{x:24,hp:false,name:'Long'}};
+let mx={order:[],tempo:true,xf:null,rendering:false};
+function suggestOrder(){ // greedy nearest-BPM chain starting from the slowest
+  const l=sel.map(id=>tracks.find(t=>t.id===id)).filter(Boolean);
+  if(l.some(t=>!t.bpm))return l.map(t=>t.id);
+  l.sort((a,b)=>a.bpm-b.bpm);const out=[l.shift()];
+  while(l.length){const c=out[out.length-1];let k=0;l.forEach((t,i)=>{if(Math.abs(t.bpm-c.bpm)<Math.abs(l[k].bpm-c.bpm))k=i});out.push(l.splice(k,1)[0])}
+  return out.map(t=>t.id);
+}
+async function renderMix(){
+  cancel=false;const st=STYLES[S.style],ids=mx.order,xf=mx.xf||st.x,SR=44100;
+  const ms=ids.map(i=>tracks.find(t=>t.id===i));
+  const bp=ms.filter(t=>t.bpm).map(t=>t.bpm).sort((a,b)=>a-b),target=bp.length?bp[Math.floor(bp.length/2)]:null;
+  const plan=[];let pos=0,notes=[];
+  const bufs=[];
+  for(let i=0;i<ms.length;i++){
+    if(cancel){busy=null;draw();return}
+    busy=`Decoding ${i+1}/${ms.length}: ${ms[i].title}`;draw();await new Promise(r=>setTimeout(r,20));
+    bufs.push(await decode(ms[i].id));
+  }
+  for(let i=0;i<ms.length;i++){
+    let rate=1;
+    if(mx.tempo&&target&&ms[i].bpm){rate=target/ms[i].bpm;if(rate<.9||rate>1.1){notes.push(`${ms[i].title}: BPM gap too large, tempo kept`);rate=1}}
+    const d=bufs[i].duration/rate,x=i?Math.min(xf,d/2,plan[i-1].d/2):0;
+    const s=pos-x;plan.push({s,d,x,rate,b:bufs[i]});pos=s+d;
+  }
+  const total=Math.ceil(pos*SR);
+  if(total*8>380e6){busy=null;alert('This mix is too long for iPhone memory. Pick fewer or shorter tracks.');draw();return}
+  busy='Rendering mix…';draw();await new Promise(r=>setTimeout(r,30));
+  const oc=new OfflineAudioContext(2,total,SR);
+  plan.forEach((p,i)=>{
+    const src=oc.createBufferSource();src.buffer=p.b;src.playbackRate.value=p.rate;
+    const g=oc.createGain();let node=src;
+    if(st.hp&&i<plan.length-1){const f=oc.createBiquadFilter();f.type='highpass';f.frequency.setValueAtTime(20,p.s+p.d-plan[i+1].x);f.frequency.linearRampToValueAtTime(400,p.s+p.d);src.connect(f);node=f}
+    if(st.hp&&i>0){const f=oc.createBiquadFilter();f.type='highpass';f.frequency.setValueAtTime(400,p.s);f.frequency.linearRampToValueAtTime(20,p.s+p.x);node.connect(f);node=f}
+    node.connect(g);g.connect(oc.destination);
+    if(p.x){g.gain.setValueAtTime(0,p.s);g.gain.setValueCurveAtTime(Float32Array.from({length:64},(_,k)=>Math.sin(k/63*Math.PI/2)),p.s,p.x)}
+    const nx=plan[i+1];
+    if(nx&&nx.x){const t=p.s+p.d-nx.x;g.gain.setValueAtTime(1,t);g.gain.setValueCurveAtTime(Float32Array.from({length:64},(_,k)=>Math.cos(k/63*Math.PI/2)),t,nx.x)}
+    src.start(p.s);
+  });
+  const out=await oc.startRendering();
+  const wav=toWav(out);if(mixUrl)URL.revokeObjectURL(mixUrl);mixUrl=URL.createObjectURL(wav);
+  mixInfo=`${fmt(out.duration)} • ${mb(wav.size)} • WAV 16-bit 44.1 kHz`+(target&&mx.tempo?` • target ${target} BPM`:'')+(notes.length?'<br>'+notes.map(esc).join('<br>'):'');
+  busy=null;draw();
+}
+function toWav(b){
+  const n=b.length,ch=2,d=new DataView(new ArrayBuffer(44+n*4));const w=(o,s)=>[...s].forEach((c,i)=>d.setUint8(o+i,c.charCodeAt(0)));
+  w(0,'RIFF');d.setUint32(4,36+n*4,true);w(8,'WAVEfmt ');d.setUint32(16,16,true);d.setUint16(20,1,true);d.setUint16(22,ch,true);d.setUint32(24,b.sampleRate,true);d.setUint32(28,b.sampleRate*4,true);d.setUint16(32,4,true);d.setUint16(34,16,true);w(36,'data');d.setUint32(40,n*4,true);
+  const L=b.getChannelData(0),R=b.getChannelData(1);let o=44;
+  for(let i=0;i<n;i++){for(const x of [L[i],R[i]]){const v=Math.max(-1,Math.min(1,x));d.setInt16(o,v<0?v*32768:v*32767,true);o+=2}}
+  return new Blob([d],{type:'audio/wav'});
+}
+async function shareMix(){
+  const name=($('#fn')?.value||'REZA-MIX').replace(/[^\w\- ]/g,'')+'.wav';
+  const blob=await (await fetch(mixUrl)).blob(),file=new File([blob],name,{type:'audio/wav'});
+  if(navigator.canShare&&navigator.canShare({files:[file]})){try{await navigator.share({files:[file]});return}catch(e){if(e.name==='AbortError')return}}
+  const a=document.createElement('a');a.href=mixUrl;a.download=name;a.click();
+}
+
+/* ---------- preview ---------- */
+async function preview(id){
+  if(player){player.pause();player=null;draw();return}
+  const u=URL.createObjectURL(await getBlob(id));player=new Audio(u);player.onended=()=>{player=null;URL.revokeObjectURL(u);draw()};
+  player.play().catch(()=>{});player.dataset.id=id;draw();
+}
+
+/* ---------- views ---------- */
+const TABS=[['home','Home'],['music','Music'],['auto','Auto Mix'],['studio','Studio'],['proj','Projects'],['set','Settings']];
+function trackRow(t,chk){return `<div class="tr">${chk?`<input type=checkbox ${sel.includes(t.id)?'checked':''} onchange="tog('${t.id}')">`:''}<div class="i"><div class="n">${esc(t.title)}</div><small>${t.fmt} • ${fmt(t.dur)} • ${mb(t.size)} • ${t.bpm?t.bpm+' BPM'+(t.conf<.35?' (low conf.)':''):'not analyzed'}</small></div><button onclick="preview('${t.id}')">${player&&player.dataset.id===t.id?'■':'▶'}</button></div>`}
+const tog=id=>{sel=sel.includes(id)?sel.filter(x=>x!==id):[...sel,id];draw()};
+function busyBar(){return busy?`<div class="card"><div class="m">${esc(busy)}</div><progress></progress><button class="btn sec" style="margin-top:10px" onclick="cancel=true">Cancel</button></div>`:''}
+function view(){
+  if(tab==='home')return `<div class="row"><img class="logo" src="icons/icon-192.png"><div><h1>REZA MIX AI</h1><div class="m">Private DJ studio • runs on this device</div></div></div>
+  <div class="card"><div class="m">${tracks.length} tracks in library • ${sel.length} selected</div></div>
+  <button class="btn" onclick="$('#fp').click()">IMPORT MUSIC</button>
+  <button class="btn sec" style="margin-top:10px" onclick="tab='auto';draw()">Create Auto Mix</button>${busyBar()}
+  <div class="card m">Tap Import, choose files from <b>On My iPhone › REZA MIX AI › Music</b>. iOS does not let web apps watch folders, so you pick files yourself; copies are stored inside the app.</div>`;
+  if(tab==='music'){
+    const l=tracks.filter(t=>t.title.toLowerCase().includes(q.toLowerCase())).sort((a,b)=>b.added-a.added);
+    return `<h1>My Music</h1><button class="btn" onclick="$('#fp').click()">IMPORT MUSIC</button>${busyBar()}
+    <div style="margin:12px 0"><input type=search placeholder="Search" value="${esc(q)}" oninput="q=this.value;draw(true)"></div>
+    <div class="row"><button class="btn sec" onclick="analyze(sel.length?sel:tracks.map(t=>t.id))">Analyze BPM (${sel.length||'all'})</button><button class="btn sec" onclick="rmSel()">Remove selected</button></div>
+    <div class="m" style="margin-top:6px">${importLog.map(esc).join('<br>')}</div>${l.map(t=>trackRow(t,1)).join('')||'<p class="m">No tracks yet.</p>'}`;
+  }
+  if(tab==='auto'){
+    if(!mx.order.length||mx.order.some(i=>!sel.includes(i))||mx.order.length!==sel.length)mx.order=suggestOrder();
+    const st=STYLES[S.style];
+    return `<h1>Auto Mix</h1><div class="m">Select 2–8 tracks in My Music. BPM is estimated on-device and may be wrong; check the confidence note.</div>
+    <h2>Order</h2>${mx.order.map((id,i)=>{const t=tracks.find(x=>x.id===id);return t?`<div class="tr"><div class="i"><div class="n">${i+1}. ${esc(t.title)}</div><small>${t.bpm?t.bpm+' BPM':'not analyzed'}</small></div><button onclick="mv(${i},-1)">↑</button><button onclick="mv(${i},1)">↓</button></div>`:''}).join('')||'<p class="m">Nothing selected.</p>'}
+    <button class="btn sec" style="margin-top:10px" onclick="analyze(sel)" ${sel.length?'':'disabled'}>Analyze selected</button><button class="btn sec" style="margin-top:10px" onclick="mx.order=suggestOrder();draw()">Suggest order (by BPM)</button>
+    <h2>Style</h2><select onchange="S.style=this.value;mx.xf=null;saveS();draw()">${Object.entries(STYLES).map(([k,v])=>`<option value=${k} ${S.style===k?'selected':''}>${v.name}</option>`).join('')}</select>
+    <h2>Transition: ${mx.xf||st.x}s</h2><input type=range min=2 max=30 value="${mx.xf||st.x}" oninput="mx.xf=+this.value;this.previousElementSibling.textContent='Transition: '+this.value+'s'">
+    <div class="row" style="margin-top:12px"><input type=checkbox ${mx.tempo?'checked':''} onchange="mx.tempo=this.checked"><span>Match tempo (±10%, pitch shifts slightly)</span></div>
+    <button class="btn" style="margin-top:14px" onclick="renderMix()" ${sel.length<2||sel.length>8||busy?'disabled':''}>Create mix</button>${busyBar()}
+    ${mixUrl?`<div class="card"><div class="ok">Mix ready</div><div class="m">${mixInfo}</div><audio controls src="${mixUrl}" style="width:100%;margin:10px 0"></audio><input type=text id=fn value="REZA-MIX"><button class="btn" style="margin-top:10px" onclick="shareMix()">Save / Share (then choose Files › REZA MIX AI › Exports)</button></div>`:''}`;
+  }
+  if(tab==='studio')return `<h1>Manual Studio</h1><div class="card m">Not built yet. The multitrack timeline (trim, split, fades, undo/redo) is the next phase, so this screen has no controls rather than dead ones.</div>`;
+  if(tab==='proj')return `<h1>My Projects</h1><div class="card m">Project save/open is not built yet. Your library and settings do persist.</div>`;
+  return `<h1>Settings</h1><h2>Theme</h2><select onchange="S.theme=this.value;document.documentElement.dataset.theme=S.theme;saveS();draw()"><option value=dark ${S.theme==='dark'?'selected':''}>Dark</option><option value=light ${S.theme==='light'?'selected':''}>Light</option></select>
+  <h2>Storage</h2><div class="card m" id="stor">Checking…</div><button class="btn sec" onclick="clearAll()">Delete all imported music</button>
+  <h2>Install on iPhone</h2><div class="card m">Safari › Share › Add to Home Screen. Must be served over HTTPS.</div>
+  <h2>Privacy</h2><div class="card m">All processing is local. Nothing is uploaded. No account.</div><div class="m">Version 0.1</div>`;
+}
+function mv(i,d){const j=i+d,o=mx.order;if(j<0||j>=o.length)return;[o[i],o[j]]=[o[j],o[i]];draw()}
+async function rmSel(){if(!sel.length||!confirm('Remove '+sel.length+' track(s) from the app? Your original files are not touched.'))return;for(const id of sel)await delTrack(id);sel=[];tracks=await allTracks();draw()}
+async function clearAll(){if(!confirm('Delete all imported copies? Originals in Files are not touched.'))return;for(const t of tracks)await delTrack(t.id);sel=[];tracks=[];draw()}
+function draw(keep){
+  const v=$('#v'),y=v.scrollTop,f=document.activeElement&&document.activeElement.type==='search';
+  v.innerHTML=view();v.scrollTop=y;
+  $('#nav').innerHTML=TABS.map(([k,l])=>`<button class="${tab===k?'on':''}" onclick="tab='${k}';draw()">${l}</button>`).join('');
+  if(f){const s=v.querySelector('input[type=search]');s.focus();s.setSelectionRange(s.value.length,s.value.length)}
+  if(tab==='set'&&navigator.storage&&navigator.storage.estimate)navigator.storage.estimate().then(e=>{const el=$('#stor');if(el)el.textContent=`Used ${mb(e.usage)} of about ${mb(e.quota)}. Tracks: ${tracks.length}`+(e.usage/e.quota>.8?' ⚠ Almost full.':'')});
+}
+(async()=>{
+  if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();
+  tracks=await allTracks();draw();
+  if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+})();
+</script></body></html>
