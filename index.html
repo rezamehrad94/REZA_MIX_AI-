@@ -33,7 +33,7 @@ input[type=search],select,input[type=text]{width:100%;background:var(--s2);color
 input[type=range]{width:100%;accent-color:var(--a)}
 progress{width:100%;height:8px}.m{color:var(--m);font-size:13px;line-height:1.4}
 .logo{width:72px;height:72px;border-radius:16px}
-.err{color:#f87171}.ok{color:#4ade80}
+.g2{display:grid;grid-template-columns:1fr 1fr;gap:8px}.g2 .btn{padding:12px 6px;font-size:14px}.err{color:#f87171}.ok{color:#4ade80}
 </style></head><body>
 <main id="v"></main>
 <nav id="nav"></nav>
@@ -41,7 +41,7 @@ progress{width:100%;height:8px}.m{color:var(--m);font-size:13px;line-height:1.4}
 <script>
 'use strict';
 /* ---------- storage (IndexedDB) ---------- */
-const DB=new Promise((res,rej)=>{const r=indexedDB.open('rezamix',1);r.onupgradeneeded=()=>{r.result.createObjectStore('tracks',{keyPath:'id'});r.result.createObjectStore('blobs')};r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
+const DB=new Promise((res,rej)=>{const r=indexedDB.open('rezamix',2);r.onupgradeneeded=()=>{const d=r.result,h=n=>d.objectStoreNames.contains(n);if(!h('tracks'))d.createObjectStore('tracks',{keyPath:'id'});if(!h('blobs'))d.createObjectStore('blobs');if(!h('projects'))d.createObjectStore('projects',{keyPath:'id'})};r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
 const tx=(s,m,f)=>DB.then(d=>new Promise((res,rej)=>{const t=d.transaction(s,m),q=f(t);t.oncomplete=()=>res(q&&q.result);t.onerror=()=>rej(t.error)}));
 const putTrack=(m,f)=>tx(['tracks','blobs'],'readwrite',t=>{t.objectStore('tracks').put(m);t.objectStore('blobs').put(f,m.id)});
 const allTracks=()=>tx('tracks','readonly',t=>t.objectStore('tracks').getAll());
@@ -158,11 +158,11 @@ function toWav(b){
   for(let i=0;i<n;i++){for(const x of [L[i],R[i]]){const v=Math.max(-1,Math.min(1,x));d.setInt16(o,v<0?v*32768:v*32767,true);o+=2}}
   return new Blob([d],{type:'audio/wav'});
 }
-async function shareMix(){
+async function shareMix(url){url=url||mixUrl;
   const name=($('#fn')?.value||'REZA-MIX').replace(/[^\w\- ]/g,'')+'.wav';
-  const blob=await (await fetch(mixUrl)).blob(),file=new File([blob],name,{type:'audio/wav'});
+  const blob=await (await fetch(url)).blob(),file=new File([blob],name,{type:'audio/wav'});
   if(navigator.canShare&&navigator.canShare({files:[file]})){try{await navigator.share({files:[file]});return}catch(e){if(e.name==='AbortError')return}}
-  const a=document.createElement('a');a.href=mixUrl;a.download=name;a.click();
+  const a=document.createElement('a');a.href=url;a.download=name;a.click();
 }
 
 /* ---------- preview ---------- */
@@ -202,13 +202,134 @@ function view(){
     <button class="btn" style="margin-top:14px" onclick="renderMix()" ${sel.length<2||sel.length>8||busy?'disabled':''}>Create mix</button>${busyBar()}
     ${mixUrl?`<div class="card"><div class="ok">Mix ready</div><div class="m">${mixInfo}</div><audio controls src="${mixUrl}" style="width:100%;margin:10px 0"></audio><input type=text id=fn value="REZA-MIX"><button class="btn" style="margin-top:10px" onclick="shareMix()">Save / Share (then choose Files › REZA MIX AI › Exports)</button></div>`:''}`;
   }
-  if(tab==='studio')return `<h1>Manual Studio</h1><div class="card m">Not built yet. The multitrack timeline (trim, split, fades, undo/redo) is the next phase, so this screen has no controls rather than dead ones.</div>`;
-  if(tab==='proj')return `<h1>My Projects</h1><div class="card m">Project save/open is not built yet. Your library and settings do persist.</div>`;
+  if(tab==='studio')return studioView();
+  if(tab==='proj')return projView();
   return `<h1>Settings</h1><h2>Theme</h2><select onchange="S.theme=this.value;document.documentElement.dataset.theme=S.theme;saveS();draw()"><option value=dark ${S.theme==='dark'?'selected':''}>Dark</option><option value=light ${S.theme==='light'?'selected':''}>Light</option></select>
   <h2>Storage</h2><div class="card m" id="stor">Checking…</div><button class="btn sec" onclick="clearAll()">Delete all imported music</button>
   <h2>Install on iPhone</h2><div class="card m">Safari › Share › Add to Home Screen. Must be served over HTTPS.</div>
-  <h2>Privacy</h2><div class="card m">All processing is local. Nothing is uploaded. No account.</div><div class="m">Version 0.1</div>`;
+  <h2>Privacy</h2><div class="card m">All processing is local. Nothing is uploaded. No account.</div><div class="m">Version 0.2</div>`;
 }
+/* ---------- Manual Studio + Projects ---------- */
+const newProj=()=>({id:crypto.randomUUID(),name:'Untitled mix',tracks:[1,2,3,4].map(i=>({n:'Track '+i,vol:1,pan:0,mute:false,solo:false})),clips:[],upd:Date.now()});
+let P=newProj(),ph=0,zoom=20,selClip=null,hist=[],redoS=[],bufCache={},peaks={},pend={},playing=null,tlx=0,projs=[],stUrl=null,stInfo='';
+const total=()=>Math.max(30,...P.clips.map(c=>c.s+c.d))+10;
+const endOf=()=>Math.max(0,...P.clips.map(c=>c.s+c.d));
+const saveProj=()=>{P.upd=Date.now();localStorage.setItem('rm_last',P.id);return tx('projects','readwrite',t=>t.objectStore('projects').put(P))};
+const loadProjs=async()=>{projs=(await tx('projects','readonly',t=>t.objectStore('projects').getAll())).sort((a,b)=>b.upd-a.upd)};
+function mut(fn){if(playing)stopStudio(true);hist.push(JSON.stringify(P));if(hist.length>50)hist.shift();redoS=[];fn();saveProj();draw()}
+function undo(){if(!hist.length)return;if(playing)stopStudio(true);redoS.push(JSON.stringify(P));P=JSON.parse(hist.pop());saveProj();draw()}
+function redoF(){if(!redoS.length)return;if(playing)stopStudio(true);hist.push(JSON.stringify(P));P=JSON.parse(redoS.pop());saveProj();draw()}
+const gc=()=>P.clips.find(c=>c.id===selClip);
+function keepBuf(id,a){bufCache[id]=a;const k=Object.keys(bufCache);if(k.length>6)k.filter(x=>x!==id).slice(0,k.length-6).forEach(x=>delete bufCache[x])}
+async function getPeaks(id){
+  if(peaks[id]||pend[id])return;pend[id]=1;
+  try{const a=await decode(id);keepBuf(id,a);const ch=a.getChannelData(0),N=600,bs=Math.floor(ch.length/N),p=new Float32Array(N);
+    for(let i=0;i<N;i++){let m=0;for(let j=0;j<bs;j+=16){const v=Math.abs(ch[i*bs+j]);if(v>m)m=v}p[i]=m}peaks[id]=p}catch(e){peaks[id]=new Float32Array(600)}
+  if(tab==='studio'&&!playing)draw();
+}
+function addClip(){
+  const id=$('#al').value,tr=+$('#at').value,m=tracks.find(t=>t.id===id);if(!m)return;
+  mut(()=>{const c={id:crypto.randomUUID(),tid:id,tr,s:Math.round(ph*100)/100,o:0,d:m.dur,g:1,fi:0,fo:0};P.clips.push(c);selClip=c.id});
+}
+const step=c=>{const m=tracks.find(t=>t.id===c.tid);return m&&m.bpm?60/m.bpm:.1};
+function edit(a){
+  const c=gc();if(!c)return;
+  mut(()=>{
+    if(a==='del'){P.clips=P.clips.filter(x=>x!==c);selClip=null}
+    else if(a==='dup'){const n={...c,id:crypto.randomUUID(),s:c.s+c.d};P.clips.push(n);selClip=n.id}
+    else if(a==='split'&&ph>c.s+.05&&ph<c.s+c.d-.05){const n={...c,id:crypto.randomUUID(),s:ph,o:c.o+(ph-c.s),d:c.s+c.d-ph,fi:0};c.d=ph-c.s;c.fo=0;P.clips.push(n)}
+    else if(a==='ts'&&ph>c.s&&ph<c.s+c.d-.05){const d=ph-c.s;c.o+=d;c.d-=d;c.s=ph;c.fi=0}
+    else if(a==='te'&&ph>c.s+.05&&ph<c.s+c.d){c.d=ph-c.s;c.fo=0}
+    else if(a==='l')c.s=Math.max(0,c.s-step(c));
+    else if(a==='r')c.s+=step(c);
+    else if(a==='ph')c.s=ph;
+  });
+}
+const setC=(k,v)=>{const c=gc();if(c)mut(()=>c[k]=Math.min(v,k==='fi'||k==='fo'?c.d/2:99))};
+const setT=(i,k,v)=>mut(()=>P.tracks[i][k]=v);
+function seekTo(t){if(playing)stopStudio(true);ph=Math.max(0,t);draw()}
+function seek(e){const r=e.currentTarget.getBoundingClientRect();seekTo((e.clientX-r.left)/zoom)}
+async function ensureBufs(){
+  const ids=[...new Set(P.clips.map(c=>c.tid))];
+  for(const id of ids){if(bufCache[id])continue;busy='Decoding audio…';draw();await new Promise(r=>setTimeout(r,20));try{keepBuf(id,await decode(id))}catch(e){}}
+  busy=null;
+}
+function buildGraph(ac,base,from){
+  const any=P.tracks.some(t=>t.solo),nodes=[];
+  const tg=P.tracks.map(t=>{const g=ac.createGain();g.gain.value=(t.mute||(any&&!t.solo))?0:t.vol;
+    if(ac.createStereoPanner){const p=ac.createStereoPanner();p.pan.value=t.pan;g.connect(p);p.connect(ac.destination)}else g.connect(ac.destination);return g});
+  for(const c of P.clips){
+    if(c.s+c.d<=from)continue;const b=bufCache[c.tid];if(!b)continue;
+    const x0=Math.max(0,from-c.s),w=base+Math.max(0,c.s-from),s=ac.createBufferSource(),g=ac.createGain();
+    s.buffer=b;s.connect(g);g.connect(tg[c.tr]);
+    const env=x=>Math.max(0,Math.min(c.fi?x/c.fi:1,c.fo?(c.d-x)/c.fo:1,1))*c.g;
+    g.gain.setValueAtTime(env(x0),w);
+    if(c.fi>x0)g.gain.linearRampToValueAtTime(c.g,w+c.fi-x0);
+    if(c.fo){if(x0<c.d-c.fo)g.gain.setValueAtTime(c.g,w+c.d-c.fo-x0);g.gain.linearRampToValueAtTime(0,w+c.d-x0)}
+    s.start(w,c.o+x0,c.d-x0);nodes.push(s);
+  }
+  return nodes;
+}
+async function playStudio(){
+  if(!P.clips.length)return;await ensureBufs();ctx=ctx||AC();await ctx.resume();
+  if(ph>=endOf())ph=0;
+  const base=ctx.currentTime+.08,nodes=buildGraph(ctx,base,ph);
+  playing={t0:base,p0:ph,nodes,iv:setInterval(tick,100)};draw();
+}
+function tick(){
+  if(!playing)return;ph=playing.p0+Math.max(0,ctx.currentTime-playing.t0);
+  if(ph>=endOf()){stopStudio();return}
+  const l=$('#phl'),t=$('#tm'),tl=$('#tl');if(l)l.style.left=ph*zoom+'px';if(t)t.textContent=fmt(ph);
+  if(tl&&ph*zoom>tl.scrollLeft+tl.clientWidth-30){tl.scrollLeft=ph*zoom-40;tlx=tl.scrollLeft}
+}
+function stopStudio(quiet){if(!playing)return;playing.nodes.forEach(n=>{try{n.stop()}catch(e){}});clearInterval(playing.iv);playing=null;if(!quiet)draw()}
+async function exportProject(){
+  if(!P.clips.length)return;stopStudio(true);await ensureBufs();
+  const end=endOf(),SR=44100,n=Math.ceil(end*SR);
+  if(n*8>380e6){busy=null;alert('Project too long for iPhone memory.');draw();return}
+  busy='Rendering…';draw();await new Promise(r=>setTimeout(r,30));
+  const oc=new OfflineAudioContext(2,n,SR);buildGraph(oc,0,0);
+  const out=await oc.startRendering(),wav=toWav(out);
+  if(stUrl)URL.revokeObjectURL(stUrl);stUrl=URL.createObjectURL(wav);stInfo=`${fmt(out.duration)} • ${mb(wav.size)} • WAV 16-bit 44.1 kHz`;busy=null;draw();
+}
+function paintClips(){
+  document.querySelectorAll('canvas[data-c]').forEach(cv=>{
+    const c=P.clips.find(x=>x.id===cv.dataset.c),m=c&&tracks.find(t=>t.id===c.tid);if(!m)return;
+    const pk=peaks[c.tid];if(!pk){getPeaks(c.tid);return}
+    const w=Math.max(2,Math.min(4000,Math.floor(c.d*zoom)));cv.width=w;cv.height=48;cv.style.width='100%';cv.style.height='48px';
+    const x=cv.getContext('2d');x.fillStyle='#8b6cf6';
+    for(let i=0;i<w;i+=2){const v=pk[Math.min(599,Math.floor((c.o+i/w*c.d)/m.dur*600))]||0,h=Math.max(1,v*44);x.fillRect(i,24-h/2,1.5,h)}
+  });
+}
+function studioView(){
+  const T=total(),c=gc(),R=(l,k,mn,mx2,st)=>`<div class="m">${l}: ${(+c[k]).toFixed(2)}</div><input type=range min=${mn} max=${mx2} step=${st} value=${c[k]} onchange="setC('${k}',+this.value)">`;
+  const ct=c&&tracks.find(t=>t.id===c.tid);
+  return `<div class="row"><input type=text value="${esc(P.name)}" onchange="mut(()=>P.name=this.value)"><button class="btn sec" style="width:56px" onclick="undo()">↶</button><button class="btn sec" style="width:56px" onclick="redoF()">↷</button></div>
+  <div class="row" style="margin:10px 0"><button class="btn sec" style="width:56px" onclick="seekTo(0)">⏮</button><button class="btn" onclick="playing?stopStudio():playStudio()" ${P.clips.length?'':'disabled'}>${playing?'■ Stop':'▶ Play'}</button><b id=tm style="min-width:56px;text-align:right">${fmt(ph)}</b></div>
+  ${busyBar()}<div class="row m">Zoom<input type=range min=4 max=80 value=${zoom} onchange="zoom=+this.value;draw()"></div>
+  <div id="tl" onscroll="tlx=this.scrollLeft" style="overflow-x:auto;background:var(--s);border-radius:12px;margin-top:6px"><div style="position:relative;width:${T*zoom}px">
+  ${P.tracks.map((t,i)=>`<div onclick="seek(event)" style="height:56px;position:relative;border-bottom:1px solid var(--s2)"><small style="position:absolute;left:4px;bottom:1px;color:var(--m);font-size:10px">T${i+1}</small>${P.clips.filter(c=>c.tr===i).map(k=>{const m=tracks.find(x=>x.id===k.tid);return `<div onclick="event.stopPropagation();selClip='${k.id}';draw()" style="position:absolute;left:${k.s*zoom}px;width:${k.d*zoom}px;top:4px;height:48px;background:var(--s2);border:2px solid ${k.id===selClip?'#a78bfa':'transparent'};border-radius:6px;overflow:hidden;box-sizing:border-box"><canvas data-c="${k.id}"></canvas><span style="position:absolute;left:4px;top:1px;font-size:10px;white-space:nowrap">${esc(m?m.title:'(removed)')}</span></div>`}).join('')}</div>`).join('')}
+  <div id="phl" style="position:absolute;top:0;bottom:0;width:2px;background:#f43f5e;left:${ph*zoom}px;pointer-events:none"></div></div></div>
+  <div class="m" style="margin-top:4px">Tap a lane to move the playhead, tap a clip to select it.</div>
+  <h2>Add clip at playhead</h2><div class="row"><select id=al>${tracks.map(t=>`<option value=${t.id}>${esc(t.title)}</option>`).join('')}</select><select id=at style="width:80px">${[1,2,3,4].map(i=>`<option value=${i-1}>T${i}</option>`).join('')}</select></div>
+  <button class="btn sec" style="margin-top:8px" onclick="addClip()" ${tracks.length?'':'disabled'}>Add clip</button>
+  ${c?`<h2>Selected: ${esc(ct?ct.title:'clip')}</h2><div class="g2"><button class="btn sec" onclick="edit('split')">Split at playhead</button><button class="btn sec" onclick="edit('dup')">Duplicate</button><button class="btn sec" onclick="edit('ts')">Trim start here</button><button class="btn sec" onclick="edit('te')">Trim end here</button><button class="btn sec" onclick="edit('l')">◀ Nudge</button><button class="btn sec" onclick="edit('r')">Nudge ▶</button><button class="btn sec" onclick="edit('ph')">Move to playhead</button><button class="btn sec" onclick="edit('del')">Delete</button></div><div class="m">Nudge = one beat of the track's estimated BPM (or 0.1 s if not analyzed). It is not a verified beat grid.</div>${R('Gain','g',0,2,.05)}${R('Fade in (s)','fi',0,20,.5)}${R('Fade out (s)','fo',0,20,.5)}`:''}
+  <h2>Tracks</h2>${P.tracks.map((t,i)=>`<div class="card"><div class="row"><b style="width:30px">T${i+1}</b><button class="btn ${t.mute?'':'sec'}" style="width:48px;padding:10px 0" onclick="setT(${i},'mute',${!t.mute})">M</button><button class="btn ${t.solo?'':'sec'}" style="width:48px;padding:10px 0" onclick="setT(${i},'solo',${!t.solo})">S</button></div><div class="m">Volume</div><input type=range min=0 max=1.5 step=.05 value=${t.vol} onchange="setT(${i},'vol',+this.value)"><div class="m">Pan</div><input type=range min=-1 max=1 step=.1 value=${t.pan} onchange="setT(${i},'pan',+this.value)"></div>`).join('')}
+  <button class="btn" onclick="exportProject()" ${P.clips.length&&!busy?'':'disabled'}>Render WAV</button>
+  ${stUrl?`<div class="card"><div class="ok">Rendered</div><div class="m">${stInfo}</div><audio controls src="${stUrl}" style="width:100%;margin:8px 0"></audio><input type=text id=fn value="${esc(P.name)}"><button class="btn" style="margin-top:10px" onclick="shareMix(stUrl)">Save / Share</button></div>`:''}
+  <div class="m" style="margin-top:8px">Edits are non-destructive and autosaved. Per-clip pitch/tempo is not in this version.</div>`;
+}
+function projView(){
+  return `<h1>My Projects</h1><button class="btn" onclick="newP()">New project</button>
+  ${projs.map(p=>`<div class="card"><b>${esc(p.name)}</b>${p.id===P.id?' <span class=ok>(open)</span>':''}<div class="m">${p.clips.length} clips • ${new Date(p.upd).toLocaleString()}</div><div class="g2" style="margin-top:8px"><button class="btn sec" onclick="openP('${p.id}')">Open</button><button class="btn sec" onclick="dupP('${p.id}')">Duplicate</button><button class="btn sec" onclick="renP('${p.id}')">Rename</button><button class="btn sec" onclick="delP('${p.id}')">Delete</button></div></div>`).join('')||'<p class="m">No saved projects yet. Add a clip in Studio and it saves automatically.</p>'}`;
+}
+async function newP(){stopStudio(true);P=newProj();hist=[];redoS=[];selClip=null;ph=0;stUrl=null;await saveProj();await loadProjs();tab='studio';draw()}
+async function openP(id){stopStudio(true);const p=projs.find(x=>x.id===id);if(!p)return;P=JSON.parse(JSON.stringify(p));hist=[];redoS=[];selClip=null;ph=0;stUrl=null;localStorage.setItem('rm_last',id);tab='studio';draw()}
+async function dupP(id){const p=projs.find(x=>x.id===id);if(!p)return;const n=JSON.parse(JSON.stringify(p));n.id=crypto.randomUUID();n.name+=' copy';n.upd=Date.now();await tx('projects','readwrite',t=>t.objectStore('projects').put(n));await loadProjs();draw()}
+async function renP(id){const p=projs.find(x=>x.id===id),n=p&&prompt('Project name',p.name);if(!n)return;p.name=n;await tx('projects','readwrite',t=>t.objectStore('projects').put(p));if(P.id===id)P.name=n;await loadProjs();draw()}
+async function delP(id){if(!confirm('Delete this project? Your music library is not affected.'))return;await tx('projects','readwrite',t=>t.objectStore('projects').delete(id));if(P.id===id){P=newProj();hist=[];redoS=[];selClip=null;localStorage.removeItem('rm_last')}await loadProjs();draw()}
+document.addEventListener('visibilitychange',()=>{if(document.hidden){saveProj();}});
+
 function mv(i,d){const j=i+d,o=mx.order;if(j<0||j>=o.length)return;[o[i],o[j]]=[o[j],o[i]];draw()}
 async function rmSel(){if(!sel.length||!confirm('Remove '+sel.length+' track(s) from the app? Your original files are not touched.'))return;for(const id of sel)await delTrack(id);sel=[];tracks=await allTracks();draw()}
 async function clearAll(){if(!confirm('Delete all imported copies? Originals in Files are not touched.'))return;for(const t of tracks)await delTrack(t.id);sel=[];tracks=[];draw()}
@@ -216,12 +337,13 @@ function draw(keep){
   const v=$('#v'),y=v.scrollTop,f=document.activeElement&&document.activeElement.type==='search';
   v.innerHTML=view();v.scrollTop=y;
   $('#nav').innerHTML=TABS.map(([k,l])=>`<button class="${tab===k?'on':''}" onclick="tab='${k}';draw()">${l}</button>`).join('');
+  const tl=$('#tl');if(tl)tl.scrollLeft=tlx;if(tab==='studio')paintClips();
   if(f){const s=v.querySelector('input[type=search]');s.focus();s.setSelectionRange(s.value.length,s.value.length)}
   if(tab==='set'&&navigator.storage&&navigator.storage.estimate)navigator.storage.estimate().then(e=>{const el=$('#stor');if(el)el.textContent=`Used ${mb(e.usage)} of about ${mb(e.quota)}. Tracks: ${tracks.length}`+(e.usage/e.quota>.8?' ⚠ Almost full.':'')});
 }
 (async()=>{
   if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();
-  tracks=await allTracks();draw();
+  tracks=await allTracks();await loadProjs();const lp=projs.find(p=>p.id===localStorage.getItem('rm_last'));if(lp)P=JSON.parse(JSON.stringify(lp));draw();
   if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
 })();
 </script></body></html>
